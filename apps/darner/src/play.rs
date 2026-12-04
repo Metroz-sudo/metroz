@@ -123,10 +123,24 @@ const SETTINGS: &[(&str, &str)] = &[
     // The card copies, the heaps' wait and the sending go to a second thread (mode 2 keeps the
     // submissions on the line's thread in the cases that could send one wrong frame): 5.5-7.5 ms
     // a frame off the busiest thread, 15.3-16.6 fps against 15.0 on the full route.
-    // USER TEST BUILD 2026-12-01: off while the rainbow-texture fault is bisected.
-    // ("DARNER_SUBMIT_SPLIT", "2"),
+    // FORK (perf): on again. Upstream turned it off on 2026-12-01 only while the rainbow-texture
+    // fault was bisected; mode 2 is the careful one (`host::split2`). The submitting thread is
+    // the frame's limit on a 32-thread i9-14900HX laptop (54-58 ms of work in a 56 ms frame).
+    // `--set DARNER_SUBMIT_SPLIT=0` turns it off.
+    ("DARNER_SUBMIT_SPLIT", "2"),
     // USER TEST BUILD 2026-12-01: off while the rainbow-texture fault is bisected.
     // ("DARNER_OFF_LINE", "1"),
+    // FORK (perf): the frame-generation present's call goes to the sender thread, not the
+    // submitting one (5.4-8.7 ms a frame there with DLSS FG; `host::present_sent`). Allowed with
+    // split mode 2, not mode 1. Does nothing without frame generation. `=0` turns it off.
+    ("DARNER_PRESENT_SENT", "1"),
+    // FORK (perf): write-watch asking without the reset on the submitting thread, a helper resets
+    // behind it (`askfast`): no round of interrupts to every processor per call, which costs more
+    // the more logical processors there are (32 here; upstream measured 16). `=0` turns it off.
+    ("DARNER_ASK_FAST", "1"),
+    // FORK (perf): the askings made ahead on a helper for the submissions waiting in the line
+    // (`askline`; ~15 wait there in this title's world). `=0` turns it off.
+    ("DARNER_ASK_LINE", "1"),
     ("DARNER_MAP_THREADS", "1"),
     // A frame's texture passes within 8 ms together; helpers woken at each submission's start
     // (foxhound 0.2.0-pre.4, from its PR #13; its launcher sets 8 and 1)
