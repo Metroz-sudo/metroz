@@ -236,13 +236,43 @@ pub(crate) fn place_process() {
 /// `DARNER_WAIT_SPIN=500`; not shown to help yet.
 fn carve_submit_core_alone() {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask, SetProcessDefaultCpuSets};
-    if submit_core_mode() == SubmitCore::Off || std::env::var_os("DARNER_SUBMIT_CORE_ALONE").is_none_or(|v| v != "1") {
+    if submit_core_mode() == SubmitCore::Off {
         return;
     }
     let sets = cpu_sets();
     let classes: Vec<(u32, u8)> = sets.iter().map(|s| (s.0, s.1)).collect();
-    // Two kinds of cores: the submitting thread is kept on the fast ones already.
+    // Two kinds of cores (metroz): one fast core for the submitting thread alone, see
+    // [`hybrid_submit_core`]. On by default there (`DARNER_SUBMIT_PCORE=0`: off, the thread shares
+    // the fast cores as before).
     if !fast_of(&classes).is_empty() {
+        if std::env::var_os("DARNER_SUBMIT_PCORE").is_some_and(|v| v == "0") {
+            return;
+        }
+        let Some((id, others, core)) = hybrid_submit_core(&sets, &scheduling_classes()) else {
+            tracing::info!("no fast core kept for the submitting thread: fewer than four fast cores");
+            return;
+        };
+        let every = sets.iter().fold(0usize, |m, s| m | 1 << s.2);
+        let (mut ours, mut all) = (0usize, 0usize);
+        // SAFETY: this process's own masks.
+        if unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut ours, &mut all) } != 0 && ours & every != every {
+            tracing::warn!(mask = %format!("{ours:#x}"), "the process was started with an affinity mask: no fast core kept for the submitting thread");
+            return;
+        }
+        // SAFETY: our own process and a list of the system's own set ids.
+        if unsafe { SetProcessDefaultCpuSets(GetCurrentProcess(), others.as_ptr(), others.len() as u32) } == 0 {
+            tracing::warn!(error = %std::io::Error::last_os_error(), "no fast core kept for the submitting thread: the process's sets were refused");
+            return;
+        }
+        let carved: Vec<u32> = sets.iter().filter(|s| s.3 == core).map(|s| s.0).collect();
+        let _ = CARVED.set(carved);
+        let _ = PROCESS_SETS.set(others);
+        SUBMIT_SET.store(id, std::sync::atomic::Ordering::Release);
+        SUBMIT_ALONE.store(true, std::sync::atomic::Ordering::Release);
+        tracing::info!(core, set = id, "a fast core kept for the submitting thread alone, every other thread off it, both its logical processors (DARNER_SUBMIT_PCORE=0: not)");
+        return;
+    }
+    if std::env::var_os("DARNER_SUBMIT_CORE_ALONE").is_none_or(|v| v != "1") {
         return;
     }
     let mut cores: Vec<u8> = sets.iter().map(|s| s.3).collect();
@@ -275,6 +305,75 @@ fn carve_submit_core_alone() {
 
 /// Whether [`carve_submit_core_alone`] kept a core for the submitting thread.
 static SUBMIT_ALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The sets of the fast core kept for the submitting thread on a processor with two kinds of
+/// cores ([`hybrid_submit_core`]): no other thread of ours is asked onto them.
+static CARVED: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+
+/// `ids` without the sets of the core kept for the submitting thread.
+fn without_carved(ids: &[u32]) -> Vec<u32> {
+    match CARVED.get() {
+        Some(carved) => ids.iter().copied().filter(|id| !carved.contains(id)).collect(),
+        None => ids.to_vec(),
+    }
+}
+
+/// Each set of group 0 with its scheduling class (higher: a core the processor boosts higher, the
+/// "favored" cores of Intel's Turbo Boost Max 3.0).
+fn scheduling_classes() -> Vec<(u32, u8)> {
+    use windows_sys::Win32::System::SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut bytes = 0u32;
+    // SAFETY: a size query, then the call into a buffer of that size.
+    unsafe { GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut bytes, GetCurrentProcess(), 0) };
+    let mut buffer = vec![0u64; (bytes as usize).div_ceil(8).max(1)];
+    // SAFETY: as above; the buffer holds `bytes` bytes, aligned for the records.
+    let ok = unsafe { GetSystemCpuSetInformation(buffer.as_mut_ptr().cast(), bytes, &mut bytes, GetCurrentProcess(), 0) };
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while ok != 0 && at + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= bytes as usize {
+        // SAFETY: a record inside the buffer; each says its own size.
+        let info = unsafe { &*(buffer.as_ptr().cast::<u8>().add(at).cast::<SYSTEM_CPU_SET_INFORMATION>()) };
+        if info.Size == 0 {
+            break;
+        }
+        // SAFETY: the record's type is CpuSet; the union's byte is the scheduling class.
+        let set = unsafe { &info.Anonymous.CpuSet };
+        if set.Group == 0 {
+            out.push((set.Id, unsafe { set.Anonymous2.SchedulingClass }));
+        }
+        at += info.Size as usize;
+    }
+    out
+}
+
+/// On a processor with two kinds of cores, the fast physical core the submitting thread gets to
+/// itself (metroz): its first logical processor's set id, every other set (slow cores included)
+/// for the rest of the process, and its core index. `None` with fewer than four fast cores.
+///
+/// Why: the frame waits for that one thread (54-58 ms of work in a 56 ms frame on an i9-14900HX,
+/// 8 fast cores with two logical processors each and 16 slow ones), and kept on the fast cores
+/// it still shared a core with the title's threads and with its own SMT sibling, which the
+/// Ryzen measurement above [`carve_submit_core_alone`] found makes it slower. The core with the
+/// highest scheduling class is taken (the processor boosts it highest), the last such one on a
+/// tie (core 0 takes most interrupts).
+fn hybrid_submit_core(sets: &[(u32, u8, u8, u8)], scheduling: &[(u32, u8)]) -> Option<(u32, Vec<u32>, u8)> {
+    let classes: Vec<(u32, u8)> = sets.iter().map(|s| (s.0, s.1)).collect();
+    let fast = fast_of(&classes);
+    let mut cores: Vec<u8> = sets.iter().filter(|s| fast.contains(&s.0)).map(|s| s.3).collect();
+    cores.sort_unstable();
+    cores.dedup();
+    if cores.len() < 4 {
+        return None;
+    }
+    let class_of = |id: u32| scheduling.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+    let core = *cores
+        .iter()
+        .max_by_key(|&&c| (sets.iter().filter(|s| s.3 == c).map(|s| class_of(s.0)).max().unwrap_or(0), c))?;
+    let id = sets.iter().filter(|s| s.3 == core).min_by_key(|s| s.2)?.0;
+    let others: Vec<u32> = sets.iter().filter(|s| s.3 != core).map(|s| s.0).collect();
+    Some((id, others, core))
+}
 
 /// The runtime's "D3D Background Thread"s (shaders compiled again, for minutes after pipelines are
 /// made or loaded) on the other half too: as threads of the process they take its default sets.
@@ -370,6 +469,7 @@ pub(crate) fn hold_on_fast_cores(hold: bool) {
         if let Some((_, rest)) = placed() {
             fast.retain(|id| rest.contains(id));
         }
+        let fast = without_carved(&fast);
         tracing::info!(fast = fast.len(), from, "long pipelines are kept on the fast cores");
         fast
     });
@@ -523,6 +623,8 @@ fn select_fast_cores(what: &str, from: u32) {
     if fast.is_empty() {
         return;
     }
+    // Never onto the core kept for the submitting thread ([`hybrid_submit_core`]).
+    let fast = without_carved(fast);
     // SAFETY: our own thread and a list of the system's own set ids.
     let ok = unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), fast.as_ptr(), fast.len() as u32) };
     if ok == 0 {
@@ -709,6 +811,34 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn a_hybrid_processor_keeps_its_most_favoured_fast_core_for_the_submitting_thread() {
+        // 8 fast cores with two logical processors each (class 1), 4 slow ones (class 0): set ids
+        // 256.., logical processors 0.., fast cores 0-7, slow cores 8-11.
+        let mut sets = Vec::new();
+        for lp in 0u8..16 {
+            sets.push((256 + u32::from(lp), 1, lp, lp / 2));
+        }
+        for lp in 16u8..20 {
+            sets.push((256 + u32::from(lp), 0, lp, 8 + (lp - 16)));
+        }
+        // No favoured core known: the last fast core, its first logical processor.
+        let (id, others, core) = hybrid_submit_core(&sets, &[]).unwrap();
+        assert_eq!((id, core), (256 + 14, 7));
+        assert_eq!(others.len(), sets.len() - 2);
+        assert!(!others.contains(&(256 + 14)) && !others.contains(&(256 + 15)));
+        // Core 2 boosts highest: it is taken.
+        let scheduling: Vec<(u32, u8)> = sets.iter().map(|s| (s.0, if s.3 == 2 { 9 } else { 5 })).collect();
+        let (id, others, core) = hybrid_submit_core(&sets, &scheduling).unwrap();
+        assert_eq!((id, core), (256 + 4, 2));
+        assert!(others.contains(&(256 + 14)) && !others.contains(&(256 + 5)));
+        // Fewer than four fast cores, or one kind only: none.
+        let few: Vec<_> = sets.iter().copied().filter(|s| s.1 == 0 || s.3 < 3).collect();
+        assert!(hybrid_submit_core(&few, &[]).is_none());
+        let alike: Vec<_> = sets.iter().map(|s| (s.0, 0, s.2, s.3)).collect();
+        assert!(hybrid_submit_core(&alike, &[]).is_none());
     }
 
     #[test]
