@@ -1000,9 +1000,15 @@ const ULTRA_OFF: &[&str] = &[
     "DARNER_PAINTED_EVERY",
     "DARNER_SHADOW_LIFT",
 ];
-/// ... the card memory it keeps under (6 GB in all, at most 1.5 GB of it for the title's
+/// ... the card memory it keeps under (7 GB in all, at most 1.5 GB of it for the title's
 /// memory arenas, which go to the PC's memory past that) ...
-const ULTRA_MEMORY: &[(&str, &str)] = &[("DARNER_VRAM_BUDGET_MB", "6144"), ("DARNER_MEMORY_CARD_MB", "1536")];
+///
+/// FORK (perf, metroz): 7168, was 6144. The texture park places textures on the card only
+/// under a share of this cap, so on an 8 GB card (DXGI budget 7180 MB) 6144 left about 2.5 GB
+/// of the card unused while 4.7-5.1 GB of textures were read over the bus. Measured on an
+/// RTX 4070 Laptop, the same scene, alternating runs: 22.6 -> 24.6 fps (card time 36.8 -> 32.8
+/// ms walking). A smaller card is unchanged: the value only caps DXGI's own budget.
+const ULTRA_MEMORY: &[(&str, &str)] = &[("DARNER_VRAM_BUDGET_MB", "7168"), ("DARNER_MEMORY_CARD_MB", "1536")];
 /// ... and the passes it leaves out: face relocation and heat haze (as the default does).
 const ULTRA_LEAVE_OUT: &str = "02384a60fda6f2d0,731a39171b568298";
 
@@ -2612,7 +2618,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     for l in no_dlss_note.lines() {
         println!("{l}");
     }
-    std::fs::write(&log, format!("# console={console} build=release version={} switches: {}\n{mods_line}{note_lines}", darner_hle::start_notice::BUILD, line.join(" ")))
+    std::fs::write(&log, format!("# console={console} build=release fork=metroz version={} switches: {}\n{mods_line}{note_lines}", darner_hle::start_notice::BUILD, line.join(" ")))
         .with_context(|| format!("writing {}", log.display()))?;
     println!("Log: {}", log.display());
     s.insert("DARNER_LOG_FILE".to_owned(), log.to_string_lossy().into_owned());
@@ -3284,7 +3290,7 @@ DARNER_MENU_ULTRA=1
             assert!(!s.contains_key(*k), "{k} still set");
         }
         assert_eq!(get("DARNER_LEAVE_OUT"), Some(ULTRA_LEAVE_OUT));
-        assert_eq!((get("DARNER_VRAM_BUDGET_MB"), get("DARNER_MEMORY_CARD_MB")), (Some("6144"), Some("1536")));
+        assert_eq!((get("DARNER_VRAM_BUDGET_MB"), get("DARNER_MEMORY_CARD_MB")), (Some("7168"), Some("1536")));
         assert_eq!(get("DARNER_MENU_ULTRA"), Some("1"));
         // Off, the rows count again.
         let (s, series_s) = settings(&options(), &parse_menu("DARNER_MENU_ULTRA=0
@@ -3305,7 +3311,7 @@ DARNER_MENU_ULTRA=1
         };
         let limit = "DARNER_VRAM_BUDGET_MB";
         let default = run("", None);
-        assert_eq!(default.get(limit).map(String::as_str), Some("6144"));
+        assert_eq!(default.get(limit).map(String::as_str), Some("7168"));
         let auto = run("DARNER_VRAM_BUDGET_MB=\n", None);
         assert!(!auto.contains_key(limit));
         assert_eq!(auto.get("DARNER_MEMORY_CARD_MB").map(String::as_str), Some("1536"));
@@ -3321,7 +3327,7 @@ DARNER_MENU_ULTRA=1
         let get = |s: &BTreeMap<String, String>, k: &str| s.get(k).cloned();
         // The preset row: ultra is ULTRA PERFORMANCE; a saved preset wins over an older ULTRA line.
         let s = run("DARNER_MENU_PRESET=ultra\r\n");
-        assert_eq!(get(&s, "DARNER_VRAM_BUDGET_MB").as_deref(), Some("6144"));
+        assert_eq!(get(&s, "DARNER_VRAM_BUDGET_MB").as_deref(), Some("7168"));
         assert_eq!(get(&s, "DARNER_MENU_PRESET").as_deref(), Some("ultra"));
         let s = run("DARNER_MENU_ULTRA=1\r\nDARNER_MENU_PRESET=max\r\n");
         assert_eq!((get(&s, "DARNER_VRAM_BUDGET_MB"), get(&s, "DARNER_MENU_PRESET").as_deref()), (None, Some("max")));

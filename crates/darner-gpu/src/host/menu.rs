@@ -586,7 +586,7 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_WC_NO_BACK", label: "menu.setting.skip_big_copy_backs", values: ON_UNSET, live: false },
     // The card reads the game's memory where it is, in place of a copy (crate::inplace).
     Item { var: "DARNER_INPLACE_VIEW", label: "menu.setting.card_reads_game_memory", values: &[("", "menu.option.card_reads_game_memory.default"), ("1", "menu.option.card_reads_game_memory.1"), ("2", "menu.option.card_reads_game_memory.2")], live: false },
-    Item { var: "DARNER_VRAM_BUDGET_MB", label: "menu.setting.vram_limit", values: &[("", "menu.value.auto"), ("4096", "4 GB"), ("6144", "6 GB"), ("8192", "8 GB"), ("10240", "10 GB"), ("12288", "12 GB")], live: false },
+    Item { var: "DARNER_VRAM_BUDGET_MB", label: "menu.setting.vram_limit", values: &[("", "menu.value.auto"), ("4096", "4 GB"), ("6144", "6 GB"), ("7168", "7 GB"), ("8192", "8 GB"), ("10240", "10 GB"), ("12288", "12 GB")], live: false },
     Item { var: "DARNER_SOFT_VIEWS", label: "menu.setting.soft_views", values: &[("copies", "menu.value.on"), ("", "menu.value.off")], live: false },
     Item { var: "DARNER_TEXTURE_NO_WAIT", label: "menu.setting.texture_no_wait", values: ON_UNSET, live: false },
     // Large textures without their top level(s) on the card (crate::resource::quality).
