@@ -1,5 +1,11 @@
 <p align="center"><img src="docs/darner-logo.png" alt="Darner" width="260"></p>
 
+> **This is metroz**, a performance fork of Darner v2026.12.03.02: +16% fps measured on an RTX 4070
+> Laptop with an i9-14900HX. It is a drop-in replacement, still `darner.exe` with the same commands
+> and settings, so it works with any Darner launcher. Download it from
+> [Releases](../../releases/latest), and see [docs/metroz.md](docs/metroz.md) for what changed and the
+> measurements. Everything below is upstream Darner's README.
+
 # Darner
 
 **Darner is an emulator for Xbox Series X|S games on Windows PCs.** It runs a game's own code
